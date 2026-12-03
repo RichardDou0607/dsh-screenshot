@@ -31,8 +31,8 @@ window.__ModuleLoader__.load({
 			"notice.composerUnavailable": "当前会话的输入框不可用，截图未插入。",
 			"notice.sessionsUnavailable": "会话服务不可用，截图未插入。",
 			"notice.intakeRefused": "图片未被输入框受理：{message}",
-			"notice.hideFailed": "未能隐藏 DeepSeek Harness 窗口（系统未授权控制应用窗口），本次截图仍包含本窗口。",
-			"notice.hideUnavailable": "隐藏本窗口需要 macOS 原生截图路径；本次已改用兜底方式截图，未隐藏窗口。",
+			"notice.hideFailed": "未能隐藏 DeepSeek Harness 窗口（系统拒绝了窗口控制），本次截图仍包含本窗口。",
+			"notice.hideUnavailable": "隐藏本窗口需要宿主原生截图能力；本次已改用兜底方式截图，未隐藏窗口。",
 			"notice.unknown": "未知错误"
 		};
 		/** English copy. */
@@ -53,7 +53,7 @@ window.__ModuleLoader__.load({
 			"notice.sessionsUnavailable": "The session service is unavailable; the screenshot was not attached.",
 			"notice.intakeRefused": "The composer refused the image: {message}",
 			"notice.hideFailed": "Could not hide the DeepSeek Harness window (the system denied controlling the app window); this capture still contains it.",
-			"notice.hideUnavailable": "Hiding this window needs the macOS native capture path; this capture used the fallback and kept the window visible.",
+			"notice.hideUnavailable": "Hiding this window needs the host's native capture path; this capture used the fallback and kept the window visible.",
 			"notice.unknown": "unknown error"
 		};
 		//#endregion
@@ -249,6 +249,35 @@ window.__ModuleLoader__.load({
 					else resolve(blob);
 				}, "image/png");
 			});
+		}
+		/** Decode one native capture blob into a canvas the shared cropper can cut. */
+		async function blobToCanvas(blob) {
+			if (typeof createImageBitmap !== "function") throw new Error("this environment cannot decode the native capture");
+			var bitmap = await createImageBitmap(blob);
+			var canvas = document.createElement("canvas");
+			canvas.width = bitmap.width;
+			canvas.height = bitmap.height;
+			var context = canvas.getContext("2d", { alpha: false });
+			if (context === null) {
+				if (typeof bitmap.close === "function") bitmap.close();
+				throw new Error("the browser refused a 2D drawing context");
+			}
+			context.drawImage(bitmap, 0, 0);
+			if (typeof bitmap.close === "function") bitmap.close();
+			return canvas;
+		}
+		/**
+		 * Cut one full-desktop capture (the Windows path) with the shared overlay.
+		 * @param blob - PNG returned by the host route.
+		 * @param labels - cropper copy.
+		 * @returns the cropped file, or null when the user cancels.
+		 */
+		async function cropCapturedBlob(blob, labels) {
+			var canvas = await blobToCanvas(blob);
+			var selection = await openCropper({ sourceCanvas: canvas, labels: labels });
+			if (selection === null) return null;
+			var cropped = await canvasToBlob(cropCanvas(canvas, selection));
+			return new File([cropped], screenshotName(new Date()), { type: "image/png" });
 		}
 		/** Whether this browser can capture a display surface at all. */
 		function captureSupported() {
@@ -510,7 +539,8 @@ window.__ModuleLoader__.load({
 						return payload !== null && typeof payload === "object" && payload.native === true ? {
 							ok: true,
 							platform: payload.platform,
-							hide: payload.hide === true
+							hide: payload.hide === true,
+							mode: payload.mode === "fullscreen" ? "fullscreen" : "interactive"
 						} : { ok: false };
 					} catch (error) {
 						return { ok: false };
@@ -525,6 +555,10 @@ window.__ModuleLoader__.load({
 		/** Whether the host reported a usable native capture with window hiding. */
 		function hideCaptureSupported() {
 			return nativeStatusSnapshot !== null && nativeStatusSnapshot.ok === true && nativeStatusSnapshot.hide === true;
+		}
+		/** Whether the host reported any usable native capture path (interactive or full-desktop). */
+		function nativeCaptureAvailable() {
+			return nativeStatusSnapshot !== null && nativeStatusSnapshot.ok === true;
 		}
 		/** Response header the host sets to report whether the application was hidden. */
 		var HIDDEN_HEADER = "x-dsh-screenshot-hidden";
@@ -548,8 +582,9 @@ window.__ModuleLoader__.load({
 			return { kind: "ok", blob: blob, hideFailed: hide && response.headers.get(HIDDEN_HEADER) === "failed" };
 		}
 		/**
-		 * Native-first capture: the host's system crosshair when available, else the in-app display capture.
-		 * @param seams - capability probe, native capture, display fallback.
+		 * Native-first capture: the host's interactive crosshair (macOS) or full-desktop image (Windows),
+		 * else the in-app display capture.
+		 * @param seams - capability probe, native capture, full-screen crop, display fallback.
 		 * @returns the capture function the menu action calls.
 		 */
 		function createCapturePipeline(seams) {
@@ -571,6 +606,11 @@ window.__ModuleLoader__.load({
 						return { file: fallback, hideUnavailable: wanted.hide === true };
 					}
 					if (result === null || result === undefined || result.kind === "cancelled") return { file: null };
+					if (status.mode === "fullscreen") {
+						var cropped = await seams.cropNative(result.blob, labels);
+						if (cropped === null) return { file: null };
+						return { file: cropped, hideFailed: result.hideFailed === true };
+					}
 					return {
 						file: new File([result.blob], screenshotName(new Date()), { type: "image/png" }),
 						hideFailed: result.hideFailed === true
@@ -678,6 +718,7 @@ window.__ModuleLoader__.load({
 		var capturePipeline = createCapturePipeline({
 			nativeStatus: fetchNativeStatus,
 			nativeCapture: fetchNativeCapture,
+			cropNative: cropCapturedBlob,
 			displaySupported: captureSupported,
 			displayCapture: displayCapture
 		});
@@ -739,7 +780,7 @@ window.__ModuleLoader__.load({
 					label: () => translate("menu.label"),
 					description: () => translate("menu.description"),
 					icon: CaptureIcon,
-					available: (session) => captureSupported() && composerReady(session),
+					available: (session) => (nativeCaptureAvailable() || captureSupported()) && composerReady(session),
 					ui: {
 						kind: "action",
 						run: (session) => runAction(session, {})
@@ -780,9 +821,11 @@ window.__ModuleLoader__.load({
 			createScreenshotAction: createScreenshotAction,
 			createCapturePipeline: createCapturePipeline,
 			displayCapture: displayCapture,
+			cropCapturedBlob: cropCapturedBlob,
 			fetchNativeStatus: fetchNativeStatus,
 			fetchNativeCapture: fetchNativeCapture,
 			hideCaptureSupported: hideCaptureSupported,
+			nativeCaptureAvailable: nativeCaptureAvailable,
 			reasonNotice: reasonNotice,
 			apply: apply
 		};

@@ -14,3 +14,6 @@ plugins/dsh-screenshot/.host-loaded.json
 
 # 依赖目录（本插件零依赖，保留以防后续引入）
 node_modules/
+
+# 本地打包产物
+*.tgz
