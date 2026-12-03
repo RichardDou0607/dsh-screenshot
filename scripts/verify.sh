@@ -8,7 +8,7 @@ PATCH="$HOME/.dsh/profiles/desktop/cordis.patch.yml"
 MARK="# >>> dsh-screenshot plugin >>>"
 HEARTBEAT_LOCAL="$PLUGIN/.host-loaded.json"
 HEARTBEAT_HOME="$HOME/.dsh/dsh-screenshot-host.json"
-ROUTE="http://127.0.0.1:19387/dsh-screenshot/status"
+ROUTE="http://127.0.0.1:${DSH_SCREENSHOT_PORT:-19387}/dsh-screenshot/status"
 ok() { printf '  [OK]   %s\n' "$1"; }
 bad() { printf '  [FAIL] %s\n' "$1"; }
 info() { printf '  [INFO] %s\n' "$1"; }
@@ -41,13 +41,13 @@ ROUTE_BODY="$(curl -s --max-time 5 "$ROUTE" 2>/dev/null || true)"
 if [ -n "$ROUTE_BODY" ]; then
   ok "路由可用：${ROUTE_BODY}"
 else
-  info "路由无响应（宿主半份未激活，或 GUI 端口不是 19387）"
+  info "路由无响应（宿主半份未激活，或 GUI 端口不是 19387；用 DSH_SCREENSHOT_PORT=<端口> bash scripts/verify.sh 指定）"
 fi
 
 printf '\n== 5. 单元测试 ==\n'
 if command -v node >/dev/null 2>&1; then
-  if node --test "$ROOT/tests/loader-sim.test.mjs" "$ROOT/tests/host-route.test.mjs" "$ROOT/tests/patch-entry.test.mjs" > /tmp/dsh-screenshot-tests.log 2>&1; then
-    ok "测试通过：$(grep -c '^✔' /tmp/dsh-screenshot-tests.log) 项（客户端/宿主/补丁编辑）"
+  if (cd "$ROOT" && node --test) > /tmp/dsh-screenshot-tests.log 2>&1; then
+    ok "测试通过：$(grep -c '^✔' /tmp/dsh-screenshot-tests.log) 项（客户端/宿主/Windows 契约/补丁编辑）"
   else
     bad "测试失败，详见 /tmp/dsh-screenshot-tests.log"
   fi

@@ -494,8 +494,8 @@ test("the action surfaces the hide notices over the composer", async () => {
 	});
 	await action({ sessionId: "s1" }, { hide: true });
 	assert.deepEqual(calls, [
-		["notify", "s1", "info", "未能隐藏 DeepSeek Harness 窗口（系统未授权控制应用窗口），本次截图仍包含本窗口。"],
-		["notify", "s1", "info", "隐藏本窗口需要 macOS 原生截图路径；本次已改用兜底方式截图，未隐藏窗口。"],
+		["notify", "s1", "info", "未能隐藏 DeepSeek Harness 窗口（系统拒绝了窗口控制），本次截图仍包含本窗口。"],
+		["notify", "s1", "info", "隐藏本窗口需要宿主原生截图能力；本次已改用兜底方式截图，未隐藏窗口。"],
 		["attach", "s1", "shot.png"]
 	]);
 });
@@ -523,4 +523,83 @@ test("the package declares the bundle the plugin manager requires", async () => 
 	assert.match(patch, /id: [\w-]+/);
 	assert.ok(existsSync(join(packageRoot, manifest.main)), "main must resolve");
 	assert.ok(existsSync(join(packageRoot, manifest.exports["./client"])), "exports[./client] must resolve");
+});
+
+test("a full-desktop native capture is cut with the shared cropper", async () => {
+	const { exports } = await loadBundle();
+	const blob = { size: 64 };
+	let croppedWith = null;
+	const seams = {
+		nativeStatus: async () => ({ ok: true, mode: "fullscreen", hide: true }),
+		nativeCapture: async () => ({ kind: "ok", blob: blob }),
+		cropNative: async (received) => {
+			croppedWith = received;
+			return { name: "crop.png", type: "image/png" };
+		},
+		displaySupported: () => false,
+		displayCapture: async () => null
+	};
+	const outcome = await exports.__testing.createCapturePipeline(seams)({});
+	assert.equal(croppedWith, blob, "the host image must be the cropper input");
+	assert.equal(outcome.file.name, "crop.png");
+	assert.equal(outcome.hideFailed, false);
+});
+
+test("cancelling the full-desktop cropper attaches nothing", async () => {
+	const { exports } = await loadBundle();
+	const seams = {
+		nativeStatus: async () => ({ ok: true, mode: "fullscreen" }),
+		nativeCapture: async () => ({ kind: "ok", blob: { size: 8 } }),
+		cropNative: async () => null,
+		displaySupported: () => false,
+		displayCapture: async () => null
+	};
+	assert.deepEqual(await exports.__testing.createCapturePipeline(seams)({}), { file: null });
+});
+
+test("the native status carries the fullscreen mode", async () => {
+	const originalFetch = globalThis.fetch;
+	globalThis.fetch = async () => ({
+		ok: true,
+		status: 200,
+		json: async () => ({ ok: true, native: true, hide: true, platform: "win32", mode: "fullscreen" }),
+		headers: { get: () => null }
+	});
+	try {
+		const { exports } = await loadBundle();
+		const status = await exports.__testing.fetchNativeStatus();
+		assert.equal(status.ok, true);
+		assert.equal(status.mode, "fullscreen");
+		assert.equal(status.platform, "win32");
+	} finally {
+		globalThis.fetch = originalFetch;
+	}
+});
+
+test("the screenshot row is offered when the host has a native path even without getDisplayMedia", async () => {
+	const originalFetch = globalThis.fetch;
+	globalThis.fetch = async () => ({
+		ok: true,
+		status: 200,
+		json: async () => ({ ok: true, native: true, hide: true, platform: "win32", mode: "fullscreen" }),
+		headers: { get: () => null }
+	});
+	try {
+		const { exports } = await loadBundle();
+		const harness = createHarness();
+		harness.services.sessions = {
+			scope: () => ({
+				get: (name) => (name === "conversation" ? { input: { for: () => ({}) } } : undefined)
+			})
+		};
+		exports.apply(harness.ctx);
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		await new Promise((resolve) => setTimeout(resolve, 0));
+		const plain = harness.contributions.find((entry) => entry.name === "screenshot");
+		assert.ok(plain !== undefined);
+		assert.equal(exports.__testing.captureSupported(), false, "node has no navigator.mediaDevices");
+		assert.equal(plain.available({ sessionId: "s1" }), true, "the native path alone must keep the row usable");
+	} finally {
+		globalThis.fetch = originalFetch;
+	}
 });

@@ -122,3 +122,45 @@ test("the host resolves the window-owning application pid", async () => {
 	assert.ok(Number.isSafeInteger(pid) && pid > 0, "the host must resolve its parent application pid");
 	assert.equal(pid, process.ppid);
 });
+
+test("platform capabilities describe macOS, Windows, and Linux without touching the host", async () => {
+	const testing = await loadHost();
+	const powershell = "C:\\Windows\\System32\\WindowsPowerShell\\v1.0\\powershell.exe";
+	const mac = testing.platformCapabilities("darwin", { exists: () => true, powerShell: () => powershell });
+	assert.deepEqual(mac, { native: true, hide: true, mode: "interactive", tool: "/usr/sbin/screencapture" });
+	const macWithoutTool = testing.platformCapabilities("darwin", { exists: () => false, powerShell: () => null });
+	assert.equal(macWithoutTool.native, false);
+	assert.equal(macWithoutTool.mode, null);
+
+	const win = testing.platformCapabilities("win32", { exists: () => false, powerShell: () => powershell });
+	assert.equal(win.native, true);
+	assert.equal(win.hide, true);
+	assert.equal(win.mode, "fullscreen");
+	assert.match(win.tool, /powershell\.exe$/);
+	const winWithoutPowerShell = testing.platformCapabilities("win32", { exists: () => false, powerShell: () => null });
+	assert.equal(winWithoutPowerShell.native, false);
+	assert.equal(winWithoutPowerShell.mode, null);
+
+	const linux = testing.platformCapabilities("linux", { exists: () => true, powerShell: () => powershell });
+	assert.deepEqual(linux, { native: false, hide: false, mode: null, tool: null });
+});
+
+test("status reports the capture mode the client uses to crop", async () => {
+	const testing = await loadHost();
+	const response = await call(testing, { url: "/dsh-screenshot/status" });
+	assert.equal(response.status, 200);
+	assert.equal(response.body.mode, testing.capabilities().mode);
+	assert.equal(typeof response.body.tool, "string");
+});
+
+test("the Windows helper scripts stay complete and platform-correct", async () => {
+	const testing = await loadHost();
+	assert.match(testing.WINDOWS_CAPTURE_SCRIPT, /SetProcessDPIAware/);
+	assert.match(testing.WINDOWS_CAPTURE_SCRIPT, /CopyFromScreen/);
+	assert.match(testing.WINDOWS_CAPTURE_SCRIPT, /ImageFormat\]::Png/);
+	assert.match(testing.WINDOWS_VISIBILITY_SCRIPT, /EnumWindows/);
+	assert.match(testing.WINDOWS_VISIBILITY_SCRIPT, /FindMainWindow/);
+	assert.match(testing.WINDOWS_VISIBILITY_SCRIPT, /ShowWindow\(\$handle, 0\)/);
+	assert.match(testing.WINDOWS_VISIBILITY_SCRIPT, /ShowWindow\(\$handle, 9\)/);
+	assert.match(testing.WINDOWS_VISIBILITY_SCRIPT, /IsWindowVisible/);
+});
